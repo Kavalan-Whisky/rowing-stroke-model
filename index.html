@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>划船划槳模型 Rowing Stroke Model</title>
+<style>
+:root{--bg:#0a1620;--card:#12242f;--card2:#18303f;--ink:#e7f2f6;--mut:#93b2bf;--acc:#38c6d9;--acc2:#ffd166;--bad:#ff7a7a;--line:#23404f}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 6px;max-width:1060px;margin:auto}
+h1{font-size:1.55rem;margin:0 0 4px}h1 .en{color:var(--acc);font-size:1rem;font-weight:600}
+.sub{color:var(--mut);margin:0 0 6px;font-size:.95rem}
+main{max-width:1060px;margin:auto;padding:10px 14px 30px;display:grid;gap:14px}
+@media(min-width:860px){main{grid-template-columns:340px 1fr}.wide{grid-column:1/-1}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.card h2{font-size:1.05rem;margin:0 0 12px}
+.ctrl{margin:0 0 14px}.ctrl label{display:flex;justify-content:space-between;font-size:.92rem;margin-bottom:4px}
+.ctrl output{color:var(--acc2);font-variant-numeric:tabular-nums;font-weight:600}
+input[type=range]{width:100%;accent-color:var(--acc);height:28px}
+select{width:100%;padding:9px;border-radius:8px;background:var(--card2);color:var(--ink);border:1px solid var(--line);font-size:.95rem}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+button{background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:8px 14px;font-size:.9rem;cursor:pointer}
+button:hover{border-color:var(--acc);color:var(--acc)}
+canvas{width:100%;height:auto;display:block;background:#07121a;border:1px solid var(--line);border-radius:10px}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px;margin-top:12px}
+.metric{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px}
+.metric .k{font-size:.78rem;color:var(--mut)}.metric .v{font-size:1.28rem;font-weight:700;font-variant-numeric:tabular-nums}
+.metric .u{font-size:.78rem;color:var(--mut)}
+.note{color:var(--mut);font-size:.9rem}.bad{color:var(--bad);font-weight:600}.good{color:#7be3a8;font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:.92rem;font-variant-numeric:tabular-nums}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}
+footer{max-width:1060px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:.85rem}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:.85rem;color:var(--mut);margin-top:8px}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:5px}
+</style>
+</head>
+<body>
+<header>
+<h1>划船划槳模型 <span class="en">Rowing Stroke Model</span></h1>
+<p class="sub">船速不是恆定的：拉槳（drive）時船加速、回槳（recovery）時減速，入水（catch）瞬間全員體重反向還會「頓」一下——這就是 check。船速波動越大，水阻（∝ v²、功率 ∝ v³）偷走的平均速度越多。</p>
+</header>
+<main>
+<section class="card" aria-label="參數控制">
+<h2>🎛️ 參數</h2>
+<div class="ctrl"><label>船型（人數）</label>
+<select id="in-crew"><option value="1">單人雙槳 1×</option><option value="2">雙人 2×</option>
+<option value="4">四人 4×</option><option value="8" selected>八人 8+</option></select></div>
+<div class="ctrl"><label>槳頻 <output id="o-rate"></output></label>
+<input type="range" id="in-rate" min="20" max="42" step="1" value="32"></div>
+<div class="ctrl"><label>每人功率（力曲線面積固定） <output id="o-power"></output></label>
+<input type="range" id="in-power" min="150" max="550" step="10" value="350"></div>
+<div class="ctrl"><label>全員同步誤差（±） <output id="o-offset"></output></label>
+<input type="range" id="in-offset" min="0" max="0.15" step="0.005" value="0"></div>
+<div class="ctrl"><label>入水 check 衝量（每人） <output id="o-check"></output></label>
+<input type="range" id="in-check" min="0" max="220" step="5" value="110"></div>
+<div class="ctrl"><label>拉槳力曲線形狀</label>
+<select id="in-shape"><option value="front">前段發力</option>
+<option value="mid" selected>中段發力</option><option value="back">後段發力</option></select></div>
+<div class="btns">
+<button data-preset="sync">完美同步八人</button>
+<button data-preset="ragged">參差不齊</button>
+<button data-preset="checky">大 check</button>
+<button data-preset="cruise">低槳頻巡航</button>
+</div>
+<p class="note">模型假設（教學示意）：每位槳手的拉槳力曲線面積相同（同功率）；check 與回槳滑座前衝（surge）為淨衝量為零的動量交換；不同步會造成船身偏航/橫搖，模型以阻力係數上升表示。拉槳佔週期 38%。</p>
+</section>
+
+<section class="card" aria-label="船速與指標">
+<h2>🚣 船身示意與即時船速</h2>
+<canvas id="scene" width="720" height="300"></canvas>
+<div class="metrics">
+<div class="metric"><div class="k">平均船速</div><div class="v" id="m-avg">–</div></div>
+<div class="metric"><div class="k">500 m 分段時間</div><div class="v" id="m-split">–</div></div>
+<div class="metric"><div class="k">船速波動（峰–谷）</div><div class="v" id="m-fluct">–</div></div>
+<div class="metric"><div class="k">check 下陷（低於平均）</div><div class="v" id="m-dip">–</div></div>
+<div class="metric"><div class="k">波動阻力功率損失</div><div class="v" id="m-dragloss">–</div></div>
+<div class="metric"><div class="k">2000 m 預估</div><div class="v" id="m-2k">–</div></div>
+</div>
+<p class="note" id="compare"></p>
+</section>
+
+<section class="card wide" aria-label="週期曲線">
+<h2>📈 一個划槳週期：船速與推進力</h2>
+<canvas id="chart" width="980" height="340"></canvas>
+<div class="legend"><span><i class="sw" style="background:#38c6d9"></i>船速 v（左軸 m/s）</span>
+<span><i class="sw" style="background:#ffd166"></i>全員推進力（正規化）</span>
+<span><i class="sw" style="background:#ff7a7a"></i>check / surge 動量交換力</span>
+<span>陰影 = 拉槳期（drive）</span></div>
+<table style="margin-top:12px">
+<thead><tr><th>情境（同功率）</th><th>平均船速</th><th>500 m</th><th>波動</th><th>2000 m 差</th></tr></thead>
+<tbody>
+<tr><td>完美同步（誤差 0）</td><td id="c-sync-v">–</td><td id="c-sync-s">–</td><td id="c-sync-f">–</td><td>基準</td></tr>
+<tr><td>目前設定</td><td id="c-cur-v">–</td><td id="c-cur-s">–</td><td id="c-cur-f">–</td><td id="c-cur-d">–</td></tr>
+<tr><td>無 check（理想化）</td><td id="c-nc-v">–</td><td id="c-nc-s">–</td><td id="c-nc-f">–</td><td id="c-nc-d">–</td></tr>
+</tbody></table>
+<p class="note">為什麼 check 殺平均速度：阻力功率 ∝ v³ 是凸函數，船速在平均值上下波動時，高速段多付的阻力比低速段省下的更多——同樣的平均力，波動越大、平均速度越低。不同步雖然把推進力攤平，卻讓船身偏航橫搖、阻力係數上升，淨效果更差。把同步誤差拉大看看 2000 m 會輸掉幾秒。</p>
+</section>
+</main>
+<footer>
+<p>免責聲明：本網站為非營利教育用途，內容為教學示意模型，力曲線、check 衝量與不同步阻力懲罰均為簡化假設，數值不代表任何真實隊伍或船艇的實測表現。</p>
+</footer>
+
+<script>
+"use strict";
+/* ---------- core model (pure, testable) ---------- */
+var DRIVE_FRACTION=0.38;
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+function avg(a){return a.length?a.reduce(function(u,v){return u+v;},0)/a.length:0;}
+
+/* Normalised oar force curve over one cycle. phase 0 = catch.
+   Zero during recovery; peak 1 during drive. */
+function forceCurve(phase,shape){
+  var ph=((phase%1)+1)%1;
+  if(ph>=DRIVE_FRACTION)return 0;
+  var u=ph/DRIVE_FRACTION;
+  if(shape==="front")return Math.sin(Math.PI*Math.pow(u,0.65));
+  if(shape==="back")return Math.sin(Math.PI*Math.pow(u,1.5));
+  return Math.sin(Math.PI*u);
+}
+function curveMean(shape){
+  var s=0,N=720;
+  for(var i=0;i<N;i++)s+=forceCurve(i/N,shape);
+  return s/N;
+}
+/* Crew phase offsets spread linearly in [-offset,+offset] of a cycle. */
+function crewOffsets(crew,offset){
+  var out=[];
+  for(var i=0;i<crew;i++)out.push(crew===1?0:offset*(2*i/(crew-1)-1));
+  return out;
+}
+/* Check/surge force from one rower at a given phase (N).
+   Net impulse over a cycle is zero: sharp negative pulse at the catch
+   (crew mass reverses), broad positive surge during recovery. */
+function checkForce(phase,impulse,period){
+  var ph=((phase%1)+1)%1;
+  var dCatch=Math.min(Math.abs(ph),1-Math.abs(ph));
+  var ampC=impulse/(Math.sqrt(2*Math.PI)*0.018*period);
+  var ampS=impulse/(Math.sqrt(2*Math.PI)*0.09*period);
+  var dSurge=Math.abs(ph-0.68);
+  return -ampC*Math.exp(-(dCatch*dCatch)/(2*0.018*0.018))
+         +ampS*Math.exp(-(dSurge*dSurge)/(2*0.09*0.09));
+}
+
+/* Integrate boat velocity: m dv/dt = F_prop + F_check - k v|v|.
+   Force amplitude is normalised so each rower's force-curve area
+   corresponds to the same input power at a reference speed,
+   i.e. comparisons are at equal rower power. */
+function simulateRowing(p){
+  var crew=p.crew||8,rate=p.rate||32,power=p.powerPerRower||350;
+  var offset=p.offset||0,shape=p.shape||"mid";
+  var checkImpulse=(p.checkImpulse==null?110:p.checkImpulse);
+  var period=60/rate,dt=0.004,cycles=26,T=period*cycles;
+  var mass=100+crew*85;
+  var fPeak=power/(curveMean(shape)*5.0); // per rower, N
+  var offsets=crewOffsets(crew,offset);
+  var varOff=avg(offsets.map(function(o){return o*o;}));
+  // asynchronous rowing -> yaw/roll -> higher hull drag (schematic)
+  var dragK=3.1*Math.pow(crew,0.75)*(1+36*varOff);
+  var v=4.5,x=0,trace=[],lastTrace=-1;
+  for(var t=0;t<T;t+=dt){
+    var F=0,Fc=0;
+    for(var i=0;i<crew;i++){
+      var ph=t/period+offsets[i];
+      F+=fPeak*forceCurve(ph,shape);
+      Fc+=checkForce(ph,checkImpulse,period);
+    }
+    var a=(F+Fc-dragK*v*Math.abs(v))/mass;
+    v+=a*dt;x+=v*dt;
+    if(t-lastTrace>0.01){
+      trace.push({t:t,v:v,x:x,force:F,check:Fc,phase:(t/period)%1});
+      lastTrace=t;
+    }
+  }
+  var steady=trace.filter(function(q){return q.t>T-period*8;});
+  var vs=steady.map(function(q){return q.v;});
+  var vAvg=avg(vs),vMin=Math.min.apply(null,vs),vMax=Math.max.apply(null,vs);
+  var dragLoss=100*(avg(vs.map(function(q){return q*q*q;}))/(vAvg*vAvg*vAvg)-1);
+  // phase-binned cycle profile for charting
+  var bins=[],NB=72;
+  for(var b=0;b<NB;b++)bins.push({phase:b/NB,v:0,force:0,check:0,n:0});
+  steady.forEach(function(q){
+    var idx=Math.min(NB-1,Math.floor(q.phase*NB));
+    bins[idx].v+=q.v;bins[idx].force+=q.force;bins[idx].check+=q.check;bins[idx].n++;
+  });
+  bins.forEach(function(bn){if(bn.n){bn.v/=bn.n;bn.force/=bn.n;bn.check/=bn.n;}});
+  return{params:p,period:period,mass:mass,fPeak:fPeak,dragK:dragK,
+    avgSpeed:vAvg,minSpeed:vMin,maxSpeed:vMax,fluctuation:vMax-vMin,
+    fluctuationPct:100*(vMax-vMin)/vAvg,checkDip:vAvg-vMin,
+    dragLossPct:dragLoss,split500:500/vAvg,time2000:2000/vAvg,
+    cycle:bins,trace:steady};
+}
+function formatSplit(sec){
+  if(!isFinite(sec))return "–";
+  var m=Math.floor(sec/60),s=sec-m*60;
+  return m+":"+(s<10?"0":"")+s.toFixed(1);
+}
+
+/* ---------- UI ---------- */
+var state={params:null,result:null,sync:null,noCheck:null};
+function $(id){return document.getElementById(id);}
+function ctxOf(id){try{var c=$(id);return c&&c.getContext?c.getContext("2d"):null;}catch(e){return null;}}
+function fmt(v,d){return isFinite(v)?v.toFixed(d):"–";}
+function readControls(){
+  var p={crew:+$("in-crew").value,rate:+$("in-rate").value,
+    powerPerRower:+$("in-power").value,offset:+$("in-offset").value,
+    checkImpulse:+$("in-check").value,shape:$("in-shape").value};
+  state.params=p;
+  $("o-rate").textContent=p.rate+" 槳/分";
+  $("o-power").textContent=p.powerPerRower+" W/人";
+  $("o-offset").textContent=(p.offset*100).toFixed(1)+"% 週期（±"+Math.round(p.offset*60/p.rate*1000)+" ms）";
+  $("o-check").textContent=p.checkImpulse+" N·s";
+  return p;
+}
+function cloneWith(p,patch){var q={},k;for(k in p)q[k]=p[k];for(k in patch)q[k]=patch[k];return q;}
+function render(){
+  var p=readControls();
+  var r=simulateRowing(p);state.result=r;
+  state.sync=simulateRowing(cloneWith(p,{offset:0}));
+  state.noCheck=simulateRowing(cloneWith(p,{checkImpulse:0}));
+  $("m-avg").innerHTML=fmt(r.avgSpeed,2)+' <span class="u">m/s</span>';
+  $("m-split").textContent=formatSplit(r.split500);
+  $("m-fluct").innerHTML=fmt(r.fluctuation,2)+' <span class="u">m/s（'+fmt(r.fluctuationPct,0)+'%）</span>';
+  $("m-dip").innerHTML=fmt(r.checkDip,2)+' <span class="u">m/s</span>';
+  $("m-dragloss").innerHTML=fmt(r.dragLossPct,1)+' <span class="u">%</span>';
+  $("m-2k").textContent=formatSplit(r.time2000);
+  var dT=r.time2000-state.sync.time2000;
+  $("compare").innerHTML=p.offset===0
+    ?"目前為完美同步基準。把「同步誤差」拉大，看同功率下輸掉多少。"
+    :"與完美同步相比（同功率）：平均船速 "+fmt(r.avgSpeed-state.sync.avgSpeed,2)+
+     " m/s，2000 m 慢 <span class='bad'>"+fmt(dT,1)+" 秒</span>。";
+  function row(prefix,res,base){
+    $(prefix+"-v").textContent=fmt(res.avgSpeed,2)+" m/s";
+    $(prefix+"-s").textContent=formatSplit(res.split500);
+    $(prefix+"-f").textContent=fmt(res.fluctuation,2)+" m/s";
+    if(base)$(prefix+"-d").textContent=(res.time2000-base.time2000>=0?"+":"")+
+      fmt(res.time2000-base.time2000,1)+" s";
+  }
+  row("c-sync",state.sync,null);row("c-cur",r,state.sync);row("c-nc",state.noCheck,state.sync);
+  drawChart();
+}
+function drawChart(){
+  var ctx=ctxOf("chart");if(!ctx||!state.result)return;
+  var W=980,H=340,padL=56,padR=18,padT=20,padB=40;
+  var cyc=state.result.cycle;
+  var vMin=Math.min.apply(null,cyc.map(function(b){return b.v;}))-0.15;
+  var vMax=Math.max.apply(null,cyc.map(function(b){return b.v;}))+0.15;
+  var fMax=Math.max.apply(null,cyc.map(function(b){return Math.max(b.force,Math.abs(b.check));}))||1;
+  function X(ph){return padL+ph*(W-padL-padR);}
+  function Yv(v){return H-padB-(v-vMin)/(vMax-vMin)*(H-padT-padB);}
+  function Yf(f){return H-padB-(f/fMax*0.5+0.5)*(H-padT-padB);}
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle="rgba(56,198,217,0.10)";
+  ctx.fillRect(X(0),padT,X(DRIVE_FRACTION)-X(0),H-padT-padB);
+  ctx.strokeStyle="#23404f";ctx.fillStyle="#93b2bf";ctx.font="13px system-ui";ctx.lineWidth=1;
+  for(var i=0;i<=4;i++){var v=vMin+(vMax-vMin)*i/4;
+    ctx.beginPath();ctx.moveTo(padL,Yv(v));ctx.lineTo(W-padR,Yv(v));ctx.stroke();
+    ctx.fillText(v.toFixed(1),16,Yv(v)+4);}
+  ctx.fillText("入水 catch",X(0)+4,H-16);
+  ctx.fillText("出水 finish",X(DRIVE_FRACTION)-30,H-16);
+  ctx.fillText("回槳 recovery →",X(0.66),H-16);
+  function line(key,Y,color,width){ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath();
+    cyc.forEach(function(b,j){var px=X(b.phase),py=Y(b[key]);
+      if(j===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);});ctx.stroke();}
+  ctx.setLineDash([4,4]);line("check",Yf,"#ff7a7a",2);ctx.setLineDash([]);
+  line("force",Yf,"#ffd166",2.5);
+  line("v",Yv,"#38c6d9",3.5);
+  // average speed line
+  ctx.strokeStyle="rgba(231,242,246,0.45)";ctx.setLineDash([6,5]);ctx.lineWidth=1.5;
+  ctx.beginPath();ctx.moveTo(padL,Yv(state.result.avgSpeed));
+  ctx.lineTo(W-padR,Yv(state.result.avgSpeed));ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle="#e7f2f6";ctx.fillText("平均 "+state.result.avgSpeed.toFixed(2)+" m/s",W-150,Yv(state.result.avgSpeed)-8);
+}
+/* animation: schematic boat, rowers slide with phase; speed from cycle profile */
+var animStart=null;
+function drawScene(ts){
+  var ctx=ctxOf("scene");if(!ctx||!state.result)return;
+  if(animStart===null)animStart=ts;
+  var period=state.result.period;
+  var ph=(((ts-animStart)/1000)/period)%1;
+  var W=720,H=300,waterY=215;
+  ctx.clearRect(0,0,W,H);
+  // water
+  ctx.fillStyle="#0d2c3d";ctx.fillRect(0,waterY,W,H-waterY);
+  ctx.strokeStyle="rgba(56,198,217,0.5)";ctx.lineWidth=2;
+  var speedNow=state.result.cycle[Math.min(71,Math.floor(ph*72))].v;
+  var off=((ts-animStart)/1000*speedNow*26)%46;
+  for(var wx=-off;wx<W;wx+=46){ctx.beginPath();
+    ctx.moveTo(wx,waterY+22);ctx.quadraticCurveTo(wx+12,waterY+14,wx+26,waterY+22);ctx.stroke();}
+  // hull (bow to the right)
+  var crew=state.params.crew;
+  var hullL=190+crew*52,hullX=(W-hullL)/2;
+  ctx.fillStyle="#e7f2f6";
+  ctx.beginPath();ctx.moveTo(hullX,waterY-6);
+  ctx.quadraticCurveTo(hullX+hullL*0.5,waterY+20,hullX+hullL,waterY-14);
+  ctx.lineTo(hullX+hullL-26,waterY-16);ctx.lineTo(hullX+22,waterY-16);
+  ctx.closePath();ctx.fill();
+  // rowers
+  var offsets=crewOffsets(crew,state.params.offset);
+  for(var i=0;i<crew;i++){
+    var rx=hullX+44+i*(hullL-88)/Math.max(1,crew-1||1);
+    if(crew===1)rx=W/2;
+    var rp=((ph+offsets[i])%1+1)%1;
+    // slide: sternward during drive (0..0.38), bowward during recovery
+    var slide=rp<DRIVE_FRACTION? (rp/DRIVE_FRACTION) : 1-(rp-DRIVE_FRACTION)/(1-DRIVE_FRACTION);
+    var seatX=rx+(slide-0.5)*30;
+    var lean=rp<DRIVE_FRACTION? -14+26*(rp/DRIVE_FRACTION) : 12-26*((rp-DRIVE_FRACTION)/(1-DRIVE_FRACTION));
+    ctx.strokeStyle="#ffd166";ctx.lineWidth=6;ctx.lineCap="round";
+    ctx.beginPath();ctx.moveTo(seatX,waterY-24);ctx.lineTo(seatX+lean,waterY-62);ctx.stroke();
+    ctx.fillStyle="#ffd166";ctx.beginPath();ctx.arc(seatX+lean+3,waterY-74,9,0,7);ctx.fill();
+    // oar
+    var inWater=rp<DRIVE_FRACTION;
+    ctx.strokeStyle=inWater?"#38c6d9":"rgba(147,178,191,0.65)";ctx.lineWidth=4;
+    var bladeX=seatX+ (inWater? -64+90*(rp/DRIVE_FRACTION) : 30);
+    var bladeY=inWater? waterY+8 : waterY-30;
+    ctx.beginPath();ctx.moveTo(seatX+lean,waterY-52);ctx.lineTo(bladeX,bladeY);ctx.stroke();
+  }
+  ctx.fillStyle="#e7f2f6";ctx.font="15px system-ui";
+  var phaseName=ph<0.04?"入水 catch — check!":(ph<DRIVE_FRACTION?"拉槳 drive":"回槳 recovery");
+  ctx.fillText(phaseName,18,30);
+  ctx.fillStyle="#38c6d9";ctx.font="bold 20px system-ui";
+  ctx.fillText(speedNow.toFixed(2)+" m/s",18,58);
+  ctx.fillStyle="#93b2bf";ctx.font="13px system-ui";
+  ctx.fillText("平均 "+state.result.avgSpeed.toFixed(2)+" m/s",18,80);
+  if(window.requestAnimationFrame)window.requestAnimationFrame(drawScene);
+}
+var PRESETS={
+  sync:{crew:8,rate:36,power:380,offset:0,check:110,shape:"mid"},
+  ragged:{crew:8,rate:36,power:380,offset:0.09,check:110,shape:"mid"},
+  checky:{crew:8,rate:32,power:350,offset:0.02,check:220,shape:"front"},
+  cruise:{crew:4,rate:24,power:260,offset:0.02,check:90,shape:"mid"}};
+function bind(){
+  ["in-crew","in-rate","in-power","in-offset","in-check","in-shape"].forEach(function(id){
+    $(id).addEventListener("input",render);$(id).addEventListener("change",render);});
+  Array.prototype.forEach.call(document.querySelectorAll("[data-preset]"),function(b){
+    b.addEventListener("click",function(){
+      var p=PRESETS[b.getAttribute("data-preset")];
+      $("in-crew").value=p.crew;$("in-rate").value=p.rate;$("in-power").value=p.power;
+      $("in-offset").value=p.offset;$("in-check").value=p.check;$("in-shape").value=p.shape;
+      render();});});
+  render();
+  if(ctxOf("scene")&&window.requestAnimationFrame)window.requestAnimationFrame(drawScene);
+}
+bind(); // script is at end of body: DOM above is ready
+
+window.__app={forceCurve:forceCurve,crewOffsets:crewOffsets,checkForce:checkForce,
+  simulateRowing:simulateRowing,formatSplit:formatSplit,state:state,
+  DRIVE_FRACTION:DRIVE_FRACTION};
+</script>
+</body>
+</html>
